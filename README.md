@@ -31,6 +31,9 @@ dart run example/chat.dart '你好'
 
 多轮对话由宿主保存消息列表，下一轮以 `system + 已完成历史 + 新 user 消息` 传入 `initialHistory`。宿主在 `onDone('completed', text)` 后追加最终 assistant 消息，避免与 `onChunk` 逐字消息重复。取消和失败的部分输出应保留展示并注明状态，不作为已完成的 assistant 答复重放。
 
+宿主可用 `ConversationHistoryCache` 保存按会话和参与者隔离的不可变历史快照。用当前权限范围调用 `read(key, scope: scope)`，命中时用作下一轮前缀；未命中时从宿主有权读取的事件重建。通过 `save` 保存快照，回合结束调用 `turnFinished`。撤回权限时调用 `invalidateCache(key)`。读取不会续期，空闲超过 12 小时或权限范围变化会自动失效。
+
+
 工具通过继承 `ToolDef` 提供 JSON schema 和 `execute`。宿主负责工具权限、工作区边界、持久化与崩溃恢复；SDK 不会因模型提出工具名而扩大可调用工具集合。`beforeExecute` / `afterExecute` 可用于持久化 intent/result。
 
 ## 验证范围

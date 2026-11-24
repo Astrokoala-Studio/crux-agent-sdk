@@ -2,6 +2,7 @@
 library;
 
 export 'src/agent_types.dart';
+export 'src/conversation_history_cache.dart';
 export 'src/models/provider_config.dart';
 export 'src/models/subagent.dart' show SubagentRole;
 export 'src/services/llm_client.dart'
