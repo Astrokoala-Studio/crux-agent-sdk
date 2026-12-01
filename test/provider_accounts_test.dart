@@ -246,19 +246,48 @@ Future<void> main() async {
         usage.windows.last.period?.duration == const Duration(hours: 2),
     'Kimi merges named alternate views and preserves same-period independent pools',
   );
+  final detail5h = {
+    'window': {'duration': 300, 'timeUnit': 'TIME_UNIT_MINUTE'},
+    'detail': {
+      'limit': '100',
+      'remaining': '83',
+      'resetTime': reset.toIso8601String(),
+    },
+  };
+  final alias5h = {
+    'used_ratio': 0.165,
+    'reset_time': reset.add(const Duration(seconds: 2)).toIso8601String(),
+  };
   usage = parseKimiUsageResponse(
     jsonEncode({
-      'limits': [short],
+      'limits': [detail5h],
       'usage': {'limit': '100', 'remaining': '50'},
       'usages': {
-        'limit_5h': {'used_ratio': 0.201},
+        'limit_5h': alias5h,
         'limit_7d': {'used_ratio': 0.5},
       },
     }),
   );
   check(
-    usage.windows.length == 2,
-    'Kimi compatibility views do not duplicate live pools',
+    usage.windows.length == 2 &&
+        usage.windows.first.remainingPct == 83 &&
+        usage.windows.first.resetsAt == reset,
+    'Kimi 83% detail and 83.5% alternate view sampled two seconds later describe one window',
+  );
+  usage = parseKimiUsageResponse(
+    jsonEncode({
+      'limits': [
+        {...detail5h, 'resource': 'text'},
+      ],
+      'usages': {
+        'limit_5h': {...alias5h, 'resource': 'image'},
+      },
+    }),
+  );
+  check(
+    usage.windows.length == 2 &&
+        usage.windows.map((w) => w.resource).join(',') == 'text,image',
+    'Independent same-period Kimi resources survive compatibility reconciliation',
   );
   usage = parseZhipuUsageResponse(
     jsonEncode({

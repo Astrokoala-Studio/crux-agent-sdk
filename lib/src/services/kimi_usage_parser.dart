@@ -52,7 +52,8 @@ CodingPlanUsage parseKimiUsageResponse(
     for (final entry in usages.entries) {
       final row = entry.value;
       if (row is! Map<String, dynamic>) continue;
-      final period = _period(row['window']) ?? _periodFromKey(entry.key);
+      final keyPeriod = _periodFromKey(entry.key);
+      final period = _period(row['window']) ?? keyPeriod;
       final window = _parseRow(
         row,
         entry.key,
@@ -61,7 +62,7 @@ CodingPlanUsage parseKimiUsageResponse(
         fallbackLabel: period == null ? entry.key : null,
       );
       if (window.hasData || window.period != null || window.label != null) {
-        if (_periodFromKey(entry.key) != null) {
+        if (_samePeriod(keyPeriod, period)) {
           _addView(windows, window);
         } else {
           windows.add(window);
@@ -164,33 +165,23 @@ CodingPlanWindow _parseRow(
   );
 }
 
-// The summary and limit_5h-style keys are alternate views of a pool. Never
-// fold two detailed rows together or guess which pool an ambiguous view means.
+bool _samePeriod(QuotaPeriod? p, QuotaPeriod? q) {
+  if (p == null || q == null) return false;
+  return p.duration != null
+      ? p.duration == q.duration
+      : p.unit == q.unit && p.amount == q.amount;
+}
+
+// Kimi samples the detail counters and compatibility ratios independently.
+// Their reset timestamps and measurements are not part of the pool identity.
+// Never fold two detailed rows together or guess which pool an ambiguous view means.
 void _addView(List<CodingPlanWindow> windows, CodingPlanWindow view) {
-  bool compatible(CodingPlanWindow w) {
-    final p = w.period;
-    final q = view.period;
-    if (p == null || q == null) return false;
-    final same = p.duration != null
-        ? p.duration == q.duration
-        : p.unit == q.unit && p.amount == q.amount;
-    if (!same ||
-        (w.label != null && view.label != null && w.label != view.label) ||
-        (w.resource != null &&
-            view.resource != null &&
-            w.resource != view.resource) ||
-        (w.limit != null && view.limit != null && w.limit != view.limit) ||
-        (w.resetsAt != null &&
-            view.resetsAt != null &&
-            w.resetsAt!.difference(view.resetsAt!).abs() >
-                const Duration(seconds: 1)))
-      return false;
-    // The detailed counters can be rounded to whole percent while used_ratio
-    // retains decimals. A larger disagreement identifies a different pool.
-    return w.remainingPct == null ||
-        view.remainingPct == null ||
-        (w.remainingPct! - view.remainingPct!).abs() <= 1;
-  }
+  bool agrees(String? a, String? b) => a == null || b == null || a == b;
+  bool compatible(CodingPlanWindow w) =>
+      _samePeriod(w.period, view.period) &&
+      agrees(w.label, view.label) &&
+      agrees(w.resource, view.resource) &&
+      agrees(w.unit, view.unit);
 
   final candidates = windows.indexed
       .where((entry) => compatible(entry.$2))
