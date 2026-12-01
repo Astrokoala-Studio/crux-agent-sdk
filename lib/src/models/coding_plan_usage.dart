@@ -1,15 +1,134 @@
-/// Live usage snapshot from a provider's coding-plan quota API.
-///
-/// The plan-side MiniMax `/v1/token_plan/remains` endpoint returns an
-/// array of per-model rows. The model with `model_name == "general"`
-/// (text/coding quota) is the one Crux surfaces in the toolbar; video
-/// and other modalities are ignored here.
-///
-/// Both percentage fields are 0–100, with 100 = full quota remaining.
-/// Callers that want the raw count (e.g. for progress bars) can derive
-/// it from the [UsageQuotaTier.limit] in the [ProviderConfig.quota]
-/// table.
+/// A period reported by the provider. Calendar periods keep their own units.
+class QuotaPeriod {
+  final num amount;
+  final String unit;
+  const QuotaPeriod(this.amount, this.unit);
+
+  Duration? get duration {
+    final scale = switch (unit) {
+      'second' => 1000,
+      'minute' => 60000,
+      'hour' => 3600000,
+      'day' => 86400000,
+      'week' => 604800000,
+      _ => null,
+    };
+    if (scale == null || amount <= 0) return null;
+    return Duration(milliseconds: (amount * scale).round());
+  }
+
+  static String normalize(String value) {
+    final unit = value
+        .replaceFirst(RegExp('^TIME_UNIT_', caseSensitive: false), '')
+        .toLowerCase();
+    for (final name in [
+      'second',
+      'minute',
+      'hour',
+      'day',
+      'week',
+      'month',
+      'year',
+    ]) {
+      if (unit == name || unit == '${name}s') return name;
+    }
+    return value;
+  }
+}
+
+/// One independent quota reported by a subscription. A count of zero is data;
+/// a missing counter, reset, or period remains null.
+class CodingPlanWindow {
+  final String key;
+  final String? label;
+  final String? resource;
+  final String? unit;
+  final QuotaPeriod? period;
+  final DateTime? resetsAt;
+  final num? limit;
+  final num? used;
+  final num? remaining;
+  final num? remainingPct;
+  final bool appliesToModel;
+
+  const CodingPlanWindow({
+    required this.key,
+    this.label,
+    this.resource,
+    this.unit,
+    this.period,
+    this.resetsAt,
+    this.limit,
+    this.used,
+    this.remaining,
+    this.remainingPct,
+    this.appliesToModel = true,
+  });
+
+  bool get hasData =>
+      limit != null ||
+      used != null ||
+      remaining != null ||
+      remainingPct != null ||
+      resetsAt != null;
+
+  Map<String, Object?> toJson() => {
+    'key': key,
+    if (label != null) 'label': label,
+    if (resource != null) 'resource': resource,
+    if (unit != null) 'unit': unit,
+    if (period != null)
+      'period': {'amount': period!.amount, 'unit': period!.unit},
+    if (period?.duration != null)
+      'durationMs': period!.duration!.inMilliseconds,
+    if (resetsAt != null) 'resetsAt': resetsAt!.toUtc().toIso8601String(),
+    if (limit != null) 'limit': limit,
+    if (used != null) 'used': used,
+    if (remaining != null) 'remaining': remaining,
+    if (remainingPct != null) 'remainingPct': remainingPct,
+    'appliesToModel': appliesToModel,
+  };
+}
+
+/// Providers may encode quota counters as JSON numbers or decimal strings.
+num? quotaNumber(Object? value) {
+  final n = value is num
+      ? value
+      : value is String
+      ? num.tryParse(value)
+      : null;
+  return n != null && n.isFinite && n >= 0 ? n : null;
+}
+
+/// All quota windows in provider order, plus historical 5h/weekly projections.
 class CodingPlanUsage {
+  final List<CodingPlanWindow>? _windows;
+
+  /// A legacy caller can still construct a snapshot from the original fields.
+  /// Only the legacy constructor needs this conversion.
+  List<CodingPlanWindow> get windows =>
+      _windows ??
+      [
+        if (hasIntervalWindow)
+          CodingPlanWindow(
+            key: 'interval',
+            period: const QuotaPeriod(5, 'hour'),
+            remainingPct: intervalRemainingPct,
+            resetsAt: intervalRemains == null
+                ? null
+                : fetchedAt.add(intervalRemains!),
+          ),
+        if (hasWeeklyWindow)
+          CodingPlanWindow(
+            key: 'weekly',
+            period: const QuotaPeriod(1, 'week'),
+            remainingPct: weeklyRemainingPct,
+            resetsAt: weeklyRemains == null
+                ? null
+                : fetchedAt.add(weeklyRemains!),
+          ),
+      ];
+
   /// Provider name this snapshot is for (e.g. `"minimax"`).
   final String providerName;
 
@@ -48,6 +167,7 @@ class CodingPlanUsage {
   final DateTime fetchedAt;
 
   const CodingPlanUsage({
+    List<CodingPlanWindow>? windows,
     required this.providerName,
     required this.modelName,
     required this.intervalRemainingPct,
@@ -57,7 +177,41 @@ class CodingPlanUsage {
     this.hasWeeklyWindow = true,
     this.intervalRemains,
     this.weeklyRemains,
-  });
+  }) : _windows = windows;
+
+  /// Keep the historical two-field accessors for clients that still use them.
+  /// They refer only to a reported five-hour or seven-day model quota.
+  factory CodingPlanUsage.fromWindows({
+    required String providerName,
+    required String modelName,
+    required List<CodingPlanWindow> windows,
+    required DateTime fetchedAt,
+  }) {
+    CodingPlanWindow? matching(Duration period) {
+      for (final w in windows) {
+        if (w.appliesToModel &&
+            w.remainingPct != null &&
+            w.period?.duration == period)
+          return w;
+      }
+      return null;
+    }
+
+    final short = matching(const Duration(hours: 5));
+    final week = matching(const Duration(days: 7));
+    return CodingPlanUsage(
+      providerName: providerName,
+      modelName: modelName,
+      fetchedAt: fetchedAt,
+      windows: List.unmodifiable(windows),
+      hasIntervalWindow: short != null,
+      hasWeeklyWindow: week != null,
+      intervalRemainingPct: short?.remainingPct?.round() ?? 0,
+      weeklyRemainingPct: week?.remainingPct?.round() ?? 0,
+      intervalRemains: short?.resetsAt?.difference(fetchedAt),
+      weeklyRemains: week?.resetsAt?.difference(fetchedAt),
+    );
+  }
 
   @override
   String toString() =>

@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:crux_agent_sdk/crux_agent_sdk.dart';
 import 'package:crux_agent_sdk/src/services/llm_provider.dart';
 import 'package:crux_agent_sdk/src/services/kimi_usage_parser.dart';
+import 'package:crux_agent_sdk/src/services/coding_plan_usage_parser.dart';
+import 'package:crux_agent_sdk/src/services/providers/codex_provider.dart';
 import 'package:crux_agent_sdk/src/services/zhipu_usage_parser.dart';
 
 var count = 0;
@@ -204,19 +206,185 @@ Future<void> main() async {
         usage.intervalRemainingPct == 0,
     'GLM missing versus depleted',
   );
-  for (final parse in [
-    () => parseKimiUsageResponse('{"usage":{"limit":100}}'),
-    () => parseZhipuUsageResponse(
-      '{"data":{"limits":[{"type":"TOKENS_LIMIT","unit":3}]}}',
-    ),
-  ]) {
-    try {
-      parse();
-      throw StateError('accepted missing counter');
-    } on CodingPlanUsageError {
-      count++;
-    }
-  }
+  final partial = parseKimiUsageResponse(
+    '{"usage":{"limit":100}}',
+  ).windows.single;
+  check(
+    partial.limit == 100 &&
+        partial.remainingPct == null &&
+        partial.remaining == null,
+    'Kimi partial counters stay unknown',
+  );
+  usage = parseKimiUsageResponse(
+    jsonEncode({
+      'limits': [
+        {
+          'name': 'Text',
+          'window': {'duration': 1, 'timeUnit': 'DAY'},
+          'detail': {'limit': 100},
+          'resetTime': reset.toIso8601String(),
+        },
+        {
+          'name': 'Images',
+          'window': {'duration': 1, 'timeUnit': 'DAY'},
+          'detail': {'remaining': 0},
+        },
+      ],
+      'usages': {
+        'limit_1d': {'name': 'Text', 'used_ratio': 0.25},
+        'limit_2h': {'used_ratio': 0.5},
+      },
+    }),
+  );
+  check(
+    usage.windows.length == 3 &&
+        !usage.hasIntervalWindow &&
+        !usage.hasWeeklyWindow &&
+        usage.windows.first.remainingPct == 75 &&
+        usage.windows.first.resetsAt == reset &&
+        usage.windows[1].remaining == 0 &&
+        usage.windows.last.period?.duration == const Duration(hours: 2),
+    'Kimi merges named alternate views and preserves same-period independent pools',
+  );
+  usage = parseKimiUsageResponse(
+    jsonEncode({
+      'limits': [short],
+      'usage': {'limit': '100', 'remaining': '50'},
+      'usages': {
+        'limit_5h': {'used_ratio': 0.201},
+        'limit_7d': {'used_ratio': 0.5},
+      },
+    }),
+  );
+  check(
+    usage.windows.length == 2,
+    'Kimi compatibility views do not duplicate live pools',
+  );
+  usage = parseZhipuUsageResponse(
+    jsonEncode({
+      'data': {
+        'limits': [
+          {
+            'type': 'TIME_LIMIT',
+            'unit': 5,
+            'number': 1,
+            'usage': 4000,
+            'currentValue': 4000,
+            'remaining': 0,
+            'percentage': 100,
+            'nextResetTime': reset.millisecondsSinceEpoch,
+          },
+          {'type': 'TOKENS_LIMIT', 'unit': 3, 'number': 2, 'percentage': 25},
+          {
+            'type': 'OTHER_POOL',
+            'unit': 17,
+            'number': 2,
+            'name': 'New resource',
+          },
+        ],
+      },
+    }),
+  );
+  final monthly = usage.windows.first.toJson();
+  check(
+    usage.windows.length == 3 &&
+        !usage.hasIntervalWindow &&
+        !usage.hasWeeklyWindow &&
+        monthly['unit'] == 'calls' &&
+        monthly['limit'] == 4000 &&
+        monthly['remaining'] == 0 &&
+        monthly['appliesToModel'] == false &&
+        !monthly.containsKey('durationMs') &&
+        (monthly['resetsAt'] as String).endsWith('Z') &&
+        usage.windows[1].appliesToModel &&
+        usage.windows[1].period?.duration == const Duration(hours: 2) &&
+        usage.windows[1].remainingPct == 75 &&
+        usage.windows.last.period?.unit == '17' &&
+        usage.windows.last.remainingPct == null,
+    'GLM preserves order, monthly calls, actual period sizes and unknown enum',
+  );
+  usage = parseZhipuUsageResponse(
+    '{"data":{"limits":[{"type":"TOKENS_LIMIT","unit":3}]}}',
+  );
+  check(
+    usage.windows.single.remainingPct == null && !usage.hasIntervalWindow,
+    'GLM missing percentage cannot imply exhaustion',
+  );
+  usage = parseCodingPlanUsageResponse(
+    jsonEncode({
+      'model_remains': [
+        {'model_name': 'video', 'current_interval_remaining_percent': 0},
+        {
+          'model_name': 'general',
+          'current_interval_remaining_percent': 42,
+          'current_monthly_remaining_percent': 31,
+          'monthly_remains_time': 3000,
+        },
+      ],
+    }),
+    providerName: 'minimax',
+    preferredModelName: 'general',
+  );
+  check(
+    usage.windows.length == 3 &&
+        usage.intervalRemainingPct == 42 &&
+        !usage.hasWeeklyWindow &&
+        !usage.windows.first.appliesToModel &&
+        usage.windows.last.period?.unit == 'month' &&
+        usage.windows.last.resetsAt?.difference(usage.fetchedAt) ==
+            const Duration(seconds: 3),
+    'MiniMax retains every model pool and projects the preferred model',
+  );
+  usage = parseCodingPlanUsageResponse(
+    '{"weekly_remaining_percent":42}',
+    providerName: 'minimax',
+  );
+  check(
+    usage.windows.length == 1 &&
+        usage.weeklyRemainingPct == 42 &&
+        !usage.hasIntervalWindow,
+    'MiniMax flat weekly-only shape',
+  );
+  usage = parseCodexCodingPlanUsage({
+    'rateLimitsByLimitId': {
+      'codex': {
+        'primary': {'usedPercent': 20, 'windowDurationMins': 300},
+      },
+      'images': {
+        'secondary': {'usedPercent': 100, 'windowDurationMins': 1440},
+      },
+      'new_pool': {
+        'primary': {'usedPercent': 30},
+      },
+    },
+  });
+  check(
+    usage.windows.length == 3 &&
+        usage.intervalRemainingPct == 80 &&
+        !usage.hasWeeklyWindow &&
+        usage.windows[1].resource == 'images' &&
+        !usage.windows[1].appliesToModel &&
+        usage.windows.last.period == null,
+    'Codex includes additional resources and unmeasured periods',
+  );
+  usage = parseZhipuUsageResponse('{"data":{"limits":[]}}');
+  check(
+    usage.windows.isEmpty && !usage.hasIntervalWindow && !usage.hasWeeklyWindow,
+    'Empty provider list has no invented usage',
+  );
+  usage = CodingPlanUsage(
+    providerName: 'legacy',
+    modelName: 'legacy',
+    intervalRemainingPct: 0,
+    weeklyRemainingPct: 17,
+    hasIntervalWindow: false,
+    fetchedAt: reset,
+  );
+  check(
+    usage.windows.single.remainingPct == 17 &&
+        usage.windows.single.period?.unit == 'week',
+    'Legacy SDK constructor preserves reported windows',
+  );
   final server = await HttpServer.bind('127.0.0.1', 0);
   var status = 200,
       payload =

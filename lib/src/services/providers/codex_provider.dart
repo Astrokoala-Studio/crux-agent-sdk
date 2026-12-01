@@ -8,136 +8,134 @@ import '../codex_oauth.dart';
 import 'deepseek_provider.dart';
 import 'coding_plan_provider.dart';
 
-/// Normalizes both the legacy `/wham/usage` shape and the newer multi-bucket
-/// Codex rate-limit shape into Crux's two-window coding-plan display.
-///
-/// ChatGPT's current response may provide `primary`/`secondary` directly, or
-/// put them under `rateLimitsByLimitId` / `additional_rate_limits`. Selecting
-/// by window length keeps the five-hour and weekly readouts intact when extra
-/// per-model buckets are present.
+/// Codex reports account-wide and additional per-model buckets in both snake
+/// and camel case. Durations are explicit and may differ between plans.
 CodingPlanUsage parseCodexCodingPlanUsage(
   Map<String, dynamic> root, {
   DateTime? now,
 }) {
-  final fetchedAt = now ?? DateTime.now();
-  final windows = <Map<String, dynamic>>[];
-
-  void addWindow(dynamic value) {
-    if (value is! Map) return;
-    final window = Map<String, dynamic>.from(value);
-    if (window['used_percent'] is num || window['usedPercent'] is num) {
-      windows.add(window);
-    }
-  }
-
-  void collect(dynamic value) {
-    if (value is List) {
-      for (final item in value) {
-        collect(item);
+  final fetchedAt = (now ?? DateTime.now()).toUtc();
+  final windows = <CodingPlanWindow>[];
+  final keys = <String>{};
+  void collect(Object? data, String bucket, {required bool appliesToModel}) {
+    if (data is List) {
+      for (final (index, item) in data.indexed) {
+        if (item is! Map) continue;
+        final id = (item['limit_id'] ?? item['limitId'] ?? item['limit_name'])
+            ?.toString();
+        collect(
+          item,
+          id ?? '$bucket[$index]',
+          appliesToModel: appliesToModel && (id == null || id == bucket),
+        );
       }
       return;
     }
-    if (value is! Map) return;
-    final map = Map<String, dynamic>.from(value);
-    addWindow(map);
-    addWindow(map['primary']);
-    addWindow(map['secondary']);
-    addWindow(map['primary_window']);
-    addWindow(map['secondary_window']);
-    for (final entry in map.values) {
-      if (entry is Map) {
-        final nested = Map<String, dynamic>.from(entry);
-        addWindow(nested['primary']);
-        addWindow(nested['secondary']);
-        addWindow(nested['primary_window']);
-        addWindow(nested['secondary_window']);
+    if (data is! Map) return;
+    final nested =
+        data['rate_limit'] ?? data['rateLimits'] ?? data['rate_limits'];
+    if (nested is Map) {
+      collect(nested, bucket, appliesToModel: appliesToModel);
+      return;
+    }
+    void add(String slot, Map raw) {
+      final key = '$bucket.$slot';
+      if (!keys.add(key)) return;
+      final minutes = quotaNumber(
+        raw['window_minutes'] ??
+            raw['windowMinutes'] ??
+            raw['windowDurationMins'],
+      );
+      final seconds = quotaNumber(
+        raw['limit_window_seconds'] ?? raw['limitWindowSeconds'],
+      );
+      final period = minutes != null && minutes > 0
+          ? QuotaPeriod(minutes, 'minute')
+          : seconds != null && seconds > 0
+          ? QuotaPeriod(seconds, 'second')
+          : null;
+      final usedPct = quotaNumber(raw['used_percent'] ?? raw['usedPercent']);
+      final epoch = quotaNumber(
+        raw['resets_at'] ??
+            raw['resetsAt'] ??
+            raw['reset_at'] ??
+            raw['resetAt'],
+      );
+      final after = quotaNumber(
+        raw['reset_after_seconds'] ?? raw['resetAfterSeconds'],
+      );
+      final at = epoch != null && epoch <= 8640000000000
+          ? DateTime.fromMillisecondsSinceEpoch(
+              (epoch * 1000).round(),
+              isUtc: true,
+            )
+          : after != null
+          ? fetchedAt.add(Duration(seconds: after.round()))
+          : null;
+      windows.add(
+        CodingPlanWindow(
+          key: key,
+          label: period == null ? slot : null,
+          resource: bucket,
+          period: period,
+          remainingPct: usedPct == null ? null : (100 - usedPct).clamp(0, 100),
+          resetsAt: at,
+          appliesToModel: appliesToModel,
+        ),
+      );
+    }
+
+    if (data.containsKey('used_percent') || data.containsKey('usedPercent')) {
+      add('window', data);
+    }
+    for (final entry in data.entries) {
+      final raw = entry.value;
+      if (raw is! Map) continue;
+      final slot = entry.key.toString().replaceFirst(RegExp(r'_window$'), '');
+      if (slot == 'primary' ||
+          slot == 'secondary' ||
+          raw.containsKey('used_percent') ||
+          raw.containsKey('usedPercent') ||
+          raw.containsKey('windowDurationMins') ||
+          raw.containsKey('limit_window_seconds')) {
+        add(slot, raw);
+      } else if (raw.containsKey('primary') ||
+          raw.containsKey('primary_window') ||
+          raw.containsKey('secondary') ||
+          raw.containsKey('secondary_window')) {
+        collect(raw, slot, appliesToModel: appliesToModel && slot == bucket);
       }
     }
   }
 
-  collect(root['rate_limit']);
-  collect(root['rate_limits']);
-  collect(root['rateLimits']);
-  collect(root['rateLimitsByLimitId']);
-  collect(root['additional_rate_limits']);
+  final primary =
+      root['rate_limit'] ?? root['rate_limits'] ?? root['rateLimits'];
+  final defaultId = primary is Map
+      ? (primary['limit_id'] ?? primary['limitId'] ?? 'codex').toString()
+      : 'codex';
+  collect(primary, defaultId, appliesToModel: true);
+  final byId = root['rateLimitsByLimitId'];
+  if (byId is Map) {
+    for (final entry in byId.entries) {
+      if (entry.value is Map)
+        collect(
+          entry.value as Map,
+          entry.key.toString(),
+          appliesToModel: entry.key == defaultId,
+        );
+    }
+  }
+  collect(root['additional_rate_limits'], 'additional', appliesToModel: false);
   if (windows.isEmpty) {
     throw const CodingPlanUsageError(
       CodingPlanUsageErrorKind.parse,
       'Codex usage response has no rate-limit windows',
     );
   }
-
-  int minutes(Map<String, dynamic> window) {
-    final value =
-        window['window_minutes'] ??
-        window['windowMinutes'] ??
-        window['windowDurationMins'];
-    if (value is num) return value.round();
-    final seconds =
-        window['limit_window_seconds'] ?? window['limitWindowSeconds'];
-    return seconds is num ? (seconds / 60).round() : 0;
-  }
-
-  // The short window is normally 300 minutes and the long one is normally a
-  // week. Prefer those ranges but retain a useful display for plans with only
-  // a single bucket or a different server-defined duration.
-  final shortWindows = windows
-      .where((window) => minutes(window) > 0 && minutes(window) <= 12 * 60)
-      .toList(growable: false);
-  final short = shortWindows.fold<Map<String, dynamic>?>(null, (best, window) {
-    if (best == null) return window;
-    return (minutes(window) - 300).abs() < (minutes(best) - 300).abs()
-        ? window
-        : best;
-  });
-  final weeklyWindows = windows
-      .where((window) => minutes(window) >= 24 * 60)
-      .toList(growable: false);
-  final weekly = weeklyWindows.fold<Map<String, dynamic>?>(
-    null,
-    (best, window) =>
-        best == null || minutes(window) > minutes(best) ? window : best,
-  );
-  // Keep the generic percentage fields populated for callers that predate
-  // optional windows, but make visibility explicit. In particular, do not
-  // duplicate a weekly-only Codex limit under the misleading "5h" label.
-  final fallbackInterval = windows.first;
-  final fallbackWeekly = windows.length > 1 ? windows[1] : fallbackInterval;
-  final intervalWindow = short ?? weekly ?? fallbackInterval;
-  final weeklyWindow = weekly ?? short ?? fallbackWeekly;
-
-  int remaining(Map<String, dynamic> window) =>
-      (100 - ((window['used_percent'] ?? window['usedPercent']) as num).round())
-          .clamp(0, 100);
-  Duration? reset(Map<String, dynamic> window) {
-    final seconds =
-        window['resets_at'] ??
-        window['resetsAt'] ??
-        window['reset_at'] ??
-        window['resetAt'];
-    if (seconds is num) {
-      final at = DateTime.fromMillisecondsSinceEpoch(seconds.toInt() * 1000);
-      return at.difference(fetchedAt).isNegative
-          ? Duration.zero
-          : at.difference(fetchedAt);
-    }
-    final after = window['reset_after_seconds'] ?? window['resetAfterSeconds'];
-    return after is num ? Duration(seconds: after.round()) : null;
-  }
-
-  return CodingPlanUsage(
+  return CodingPlanUsage.fromWindows(
     providerName: 'codex',
     modelName: 'codex',
-    intervalRemainingPct: remaining(intervalWindow),
-    weeklyRemainingPct: remaining(weeklyWindow),
-    intervalRemains: reset(intervalWindow),
-    weeklyRemains: reset(weeklyWindow),
-    // Older / workspace-scoped responses can omit duration metadata. In that
-    // case retain the legacy two-window presentation rather than hiding the
-    // complete usage display. When either duration is known, only show the
-    // windows we can identify truthfully.
-    hasIntervalWindow: short != null || weekly == null,
-    hasWeeklyWindow: weekly != null || short == null,
+    windows: windows,
     fetchedAt: fetchedAt,
   );
 }
