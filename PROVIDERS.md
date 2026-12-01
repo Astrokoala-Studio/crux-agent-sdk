@@ -56,3 +56,5 @@ Validation: `dart analyze`, `dart run test/sdk_test.dart`, and
 synthetic keys; live provider accounts are not exercised.
 
 K3 parameter reference: https://platform.kimi.ai/docs/guide/kimi-k3-quickstart
+
+Output limits come from an explicit request override or the selected model configuration. An unset limit is omitted. Configure `maxTokens` for endpoints that require `max_tokens`, including the Anthropic Messages API.
