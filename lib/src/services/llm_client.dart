@@ -412,7 +412,8 @@ class LlmClient {
               thinkingMode: thinkingMode,
               reasoningEffort: reasoningEffort,
               thinkingBudget: thinkingBudget,
-              maxTokens: maxTokens,
+              maxTokens: maxTokens ??
+                  config.models.where((m) => m.id == modelId).firstOrNull?.maxTokens,
               temperature: temperature,
               topP: topP,
               tools: tools,

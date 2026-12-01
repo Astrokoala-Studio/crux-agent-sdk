@@ -44,7 +44,7 @@ class AnthropicCompatibleProvider extends LlmProvider {
     final body = <String, dynamic>{
       'model': modelId,
       'messages': injectCacheBreakpoints(chatMsgs),
-      'max_tokens': maxTokens ?? 16384,
+      'max_tokens': ?maxTokens,
       'stream': true,
       'temperature': temperature,
       // Nucleus-sampling ceiling — derived from `temperature` by

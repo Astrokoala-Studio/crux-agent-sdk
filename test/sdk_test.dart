@@ -58,7 +58,10 @@ Future<void> main() async {
       type: 'openai_compatible',
       wireFamily: WireFamily.openaiCompatible,
       endpointUrl: server.endpoint,
-      models: const [],
+      models: const [
+        ModelConfig(id: 'different', name: 'other', contextSize: 8192, imageSupport: false, maxTokens: 99),
+        ModelConfig(id: 'model', name: 'fixture', contextSize: 16384, imageSupport: false, maxTokens: 8123),
+      ],
     );
     final runner = AgentRunner(
       agentName: 'test',
@@ -95,6 +98,8 @@ Future<void> main() async {
       await running.timeout(const Duration(seconds: 5));
       check(doneCount == 1, '$mode completed more than once');
       if (mode == 'normal') {
+        check(server.requests.every((body) => body['max_completion_tokens'] == 8123),
+            'runner uses the selected model output limit on every round');
         check(
           status == 'completed' && report == 'Tool roundtrip completed.',
           'normal response failed',
