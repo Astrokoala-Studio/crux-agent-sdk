@@ -102,7 +102,7 @@ CodingPlanUsage parseKimiUsageResponse(
     }
   }
   // The summary-only `usage` block (no `limits`) is also
-  // legal — render both cells from it.
+  // legal and supplies the weekly window.
   final usageRaw = decoded['usage'];
   if (usageRaw is Map<String, dynamic>) {
     return _fromKimiLimitsShape(decoded, [usageRaw], providerName);
@@ -217,7 +217,10 @@ int? _windowSeconds(Map<String, dynamic> row) {
   if (window is! Map<String, dynamic>) return null;
   final duration = _toIntOrNull(window['duration']);
   if (duration == null) return null;
-  final unit = (window['timeUnit']?.toString() ?? '').toUpperCase();
+  // The live protobuf JSON uses TIME_UNIT_MINUTE; older responses used MINUTE.
+  final unit = (window['timeUnit']?.toString() ?? '')
+      .toUpperCase()
+      .replaceFirst(RegExp(r'^TIME_UNIT_'), '');
   switch (unit) {
     case 'SECOND':
     case 'SECONDS':
@@ -238,9 +241,7 @@ int? _windowSeconds(Map<String, dynamic> row) {
     case 'MONTHS':
       return duration * 86400 * 30;
     default:
-      // Unknown unit — assume seconds so the value still
-      // has a defined sort position.
-      return duration;
+      return null;
   }
 }
 

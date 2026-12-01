@@ -13,7 +13,11 @@ void check(bool ok, String name) {
 }
 
 Future<void> main() async {
-  const capFields = {'max_tokens', 'max_completion_tokens', 'max_output_tokens'};
+  const capFields = {
+    'max_tokens',
+    'max_completion_tokens',
+    'max_output_tokens',
+  };
   for (final (type, model, field) in [
     ('kimi', 'k3.1-pro', 'max_completion_tokens'),
     ('zhipu', 'glm-5.4', 'max_tokens'),
@@ -24,10 +28,16 @@ Future<void> main() async {
   ]) {
     final provider = resolveProvider(type).provider;
     final unset = provider.buildRequestBody(model, []);
-    check(!unset.keys.any(capFields.contains), '$type omits an unset output cap');
+    check(
+      !unset.keys.any(capFields.contains),
+      '$type omits an unset output cap',
+    );
     final configured = provider.buildRequestBody(model, [], maxTokens: 1234);
-    check(configured[field] == 1234 && configured.keys.where(capFields.contains).length == 1,
-        '$type sends only the configured output cap');
+    check(
+      configured[field] == 1234 &&
+          configured.keys.where(capFields.contains).length == 1,
+      '$type sends only the configured output cap',
+    );
   }
   final oa = resolveProvider('openai').provider;
   var body = oa.buildRequestBody(
@@ -144,6 +154,39 @@ Future<void> main() async {
   check(
     usage.intervalRemainingPct == 80 && usage.weeklyRemainingPct == 70,
     'Kimi two windows',
+  );
+  final reset = DateTime.now().toUtc().add(const Duration(hours: 2));
+  usage = parseKimiUsageResponse(
+    jsonEncode({
+      'usage': {
+        'limit': '100',
+        'used': '4',
+        'resetTime': reset.toIso8601String(),
+      },
+      'limits': [
+        {
+          'window': {'duration': 300, 'timeUnit': 'TIME_UNIT_MINUTE'},
+          'detail': {
+            'limit': '100',
+            'used': '17',
+            'resetTime': reset.toIso8601String(),
+          },
+        },
+        {
+          'window': {'duration': 18000, 'timeUnit': 'UNKNOWN'},
+          'detail': {'limit': '100', 'used': '98'},
+        },
+      ],
+    }),
+  );
+  check(
+    usage.hasIntervalWindow &&
+        usage.intervalRemainingPct == 83 &&
+        usage.hasWeeklyWindow &&
+        usage.weeklyRemainingPct == 96 &&
+        usage.intervalRemains!.inMinutes >= 119 &&
+        usage.weeklyRemains!.inMinutes >= 119,
+    'Kimi protobuf duration and resetTime in both windows',
   );
   usage = parseZhipuUsageResponse(
     jsonEncode({
