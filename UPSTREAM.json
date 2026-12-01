@@ -32,7 +32,7 @@
     },
     "services/llm_client.dart": {
       "upstreamSha256": "1a28b001c78d9bc2318128c4742b39dfe236c197d1ca98f33ea8a53cd8ca0d70",
-      "localSha256": "337a31131452018f203c4561a0d6b9ae2df932d74111d64e83afbbf813ef2f96"
+      "localSha256": "32b6b9a2f8c9c8e3ba847fcf957bdac0c970e8cffaf5a745fc55159c85905af3"
     },
     "services/llm_error.dart": {
       "upstreamSha256": "b57fd898ba6f6e189e18b4e9597542342aacd7ad1c4f34189b718f8e5b9e22f4",
@@ -44,7 +44,7 @@
     },
     "services/providers/anthropic_compatible_provider.dart": {
       "upstreamSha256": "e6669cd7ab1dedced722454b6fa1c70553a4b4778939c3623506464380c4e61c",
-      "localSha256": "e6669cd7ab1dedced722454b6fa1c70553a4b4778939c3623506464380c4e61c"
+      "localSha256": "428a1cbcab1c707424925fc353ae41ffa919deb196a33c8e5ec40840ed890bbb"
     },
     "services/providers/codex_provider.dart": {
       "upstreamSha256": "2386fe0df99fbe8f9dcbc78e8d8e38053aca81a6e89e1853608e041d3ac59110",
@@ -72,7 +72,7 @@
     },
     "services/providers/minimax_provider.dart": {
       "upstreamSha256": "6cd40c323bdd0e58c13fe8cde3d7ff98e1f1d99539e4ffbf2a2672fc0c1400f5",
-      "localSha256": "6cd40c323bdd0e58c13fe8cde3d7ff98e1f1d99539e4ffbf2a2672fc0c1400f5"
+      "localSha256": "a7f85c084727fa6ecc300eee86d16ed85e0893751e4c7b02c428e17620c06c8d"
     },
     "services/providers/openai_compatible_provider.dart": {
       "upstreamSha256": "6f23c1985abf8503ccc2aad7f8f39c433d57efaf3f5ed6a2e85d70f29aa7531d",

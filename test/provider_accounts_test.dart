@@ -13,6 +13,22 @@ void check(bool ok, String name) {
 }
 
 Future<void> main() async {
+  const capFields = {'max_tokens', 'max_completion_tokens', 'max_output_tokens'};
+  for (final (type, model, field) in [
+    ('kimi', 'k3.1-pro', 'max_completion_tokens'),
+    ('zhipu', 'glm-5.4', 'max_tokens'),
+    ('openai_compatible', 'chat', 'max_completion_tokens'),
+    ('responses', 'chat', 'max_output_tokens'),
+    ('anthropic_compatible', 'claude', 'max_tokens'),
+    ('minimax', 'MiniMax-M3', 'max_tokens'),
+  ]) {
+    final provider = resolveProvider(type).provider;
+    final unset = provider.buildRequestBody(model, []);
+    check(!unset.keys.any(capFields.contains), '$type omits an unset output cap');
+    final configured = provider.buildRequestBody(model, [], maxTokens: 1234);
+    check(configured[field] == 1234 && configured.keys.where(capFields.contains).length == 1,
+        '$type sends only the configured output cap');
+  }
   final oa = resolveProvider('openai').provider;
   var body = oa.buildRequestBody(
     'gpt-4.1',
