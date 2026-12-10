@@ -321,25 +321,27 @@ class LlmClient {
     //    120s. When it fires: synthesise an `LlmErrorKind.timeout`
     //    chunk, close the controller.
     //
-    // 2. **Max stream duration** — set once at request start,
-    //    never reset. Default 10 minutes (matches Anthropic's own
-    //    streaming recommendation). When it fires: same as idle
-    //    timeout but with a duration-specific message.
+    // 2. **Max stream duration** — optional, off by default. It exists
+    //    only for providers that explicitly set
+    //    `stream_max_duration_ms`; a slow model that keeps producing
+    //    thinking/text is not cut off by a wall clock.
     //
     // Both classified as `timeout` (already retriable), so the
     // persisted error bubble automatically shows the Retry button.
     //
     // Both are per-provider overridable via TOML
-    // (`stream_idle_timeout_ms` / `stream_max_duration_ms`) for
-    // models whose reasoning phase can exceed the defaults
-    // (e.g. LongCat, MiniMax M2.x). `null` in the TOML keeps the
-    // hardcoded defaults.
+    // (`stream_idle_timeout_ms` / `stream_max_duration_ms`).
     final idleTimeout = config.streamIdleTimeoutMs != null
         ? Duration(milliseconds: config.streamIdleTimeoutMs!)
         : const Duration(seconds: 120);
-    final maxDuration = config.streamMaxDurationMs != null
+    // No total-stream wall clock by default. The idle watchdog still closes a
+    // stream that has genuinely gone silent, but a slow model that keeps
+    // producing thinking/text may take as long as it needs. A provider can
+    // opt back in with `stream_max_duration_ms`; 0 means "no cap".
+    final maxDuration = config.streamMaxDurationMs != null &&
+            config.streamMaxDurationMs! > 0
         ? Duration(milliseconds: config.streamMaxDurationMs!)
-        : const Duration(minutes: 10);
+        : null;
     // Data-level watchdog (see [_DataIdleWatchdog]): fires only when
     // no parsed data event has arrived for this long — SSE comment
     // keepalives don't reset it. Disabled unless the provider TOML
@@ -462,25 +464,26 @@ class LlmClient {
           );
           controller.close();
         });
-        maxTimer = Timer(maxDuration, () {
-          if (controller.isClosed) return;
-          controller.add(
-            LlmChunk(
-              error: LlmError(
-                kind: LlmErrorKind.timeout,
-                vendor: errorVendor,
-                // Format the duration in the most natural unit so the
-                // message stays readable across default (10 min) and
-                // TOML-overridden (could be 30 min, 5 min, etc.) values.
-                message:
-                    'Stream exceeded ${_formatMaxDuration(maxDuration)} '
-                    '— the upstream is taking too long.',
-                providerName: config.name,
+        if (maxDuration != null) {
+          maxTimer = Timer(maxDuration, () {
+            if (controller.isClosed) return;
+            controller.add(
+              LlmChunk(
+                error: LlmError(
+                  kind: LlmErrorKind.timeout,
+                  vendor: errorVendor,
+                  // Format the duration in the most natural unit so the
+                  // message stays readable across TOML-overridden values.
+                  message:
+                      'Stream exceeded ${_formatMaxDuration(maxDuration)} '
+                      '— the upstream is taking too long.',
+                  providerName: config.name,
+                ),
               ),
-            ),
-          );
-          controller.close();
-        });
+            );
+            controller.close();
+          });
+        }
 
         // Arm the data-idle watchdog now — its countdown must start
         // at response time, not at the first data event, otherwise a

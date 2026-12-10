@@ -450,15 +450,11 @@ class ProviderConfig {
 
   /// Provider-level override for the total stream max duration (ms).
   ///
-  /// Hard wall-clock cap on a single stream from request start to
-  /// final chunk. Once this fires, the stream is closed with a
-  /// `LlmErrorKind.timeout` chunk. `null` (TOML absent) keeps the
-  /// hardcoded default of 600_000 ms (10 min, matching Anthropic's
-  /// own streaming recommendation).
-  ///
-  /// Set this for models with reasoning phases that can exceed 10
-  /// min in aggregate (thinking + final answer), e.g. LongCat uses
-  /// 30 min by default.
+  /// Optional hard wall-clock cap on a single stream from request start
+  /// to final chunk. `null` (TOML absent) means **no cap**: a model that
+  /// keeps producing chunks may run as long as it needs. `0` also means
+  /// no cap. Set a positive value only for a provider that must be
+  /// forcibly bounded; the idle watchdog still catches silent streams.
   final int? streamMaxDurationMs;
 
   /// Provider-level override for the automatic LLM retry budget.

@@ -71,6 +71,41 @@ class DeepSeekProvider extends LlmProvider with CreditBalanceProvider {
     }
   }
 
+  /// Convert OpenAI-IR content blocks into Responses input parts.
+  List<Map<String, dynamic>> _contentParts(Object? content) {
+    final parts = <Map<String, dynamic>>[];
+    final blocks = (content as List?)?.whereType<Map>() ?? const <Map>[];
+    for (final raw in blocks) {
+      final block = raw.cast<String, dynamic>();
+      final type = block['type'] as String?;
+      if (type == 'text' || type == 'input_text') {
+        final text = block['text'] as String?;
+        if (text != null && text.isNotEmpty) {
+          parts.add({'type': 'input_text', 'text': text});
+        }
+      } else if (type == 'image_url') {
+        final imageUrl = block['image_url'];
+        String? url;
+        if (imageUrl is String) {
+          url = imageUrl;
+        } else if (imageUrl is Map) {
+          url = imageUrl['url'] as String?;
+        }
+        if (url != null && url.isNotEmpty) {
+          final part = <String, dynamic>{
+            'type': 'input_image',
+            'image_url': url,
+          };
+          final detail =
+              imageUrl is Map ? imageUrl['detail'] as String? : null;
+          if (detail != null && detail.isNotEmpty) part['detail'] = detail;
+          parts.add(part);
+        }
+      }
+    }
+    return parts;
+  }
+
   /// Build the DeepSeek Responses API request body.
   ///
   /// [messages] arrive in OpenAI Chat Completions shape (the
@@ -123,14 +158,24 @@ class DeepSeekProvider extends LlmProvider with CreditBalanceProvider {
         continue;
       }
       if (role == 'tool') {
-        // OpenAI-IR tool result → Responses function_call_output.
+        // OpenAI-IR tool result → Responses function_call_output. The
+        // Responses API accepts either a plain string or a content array
+        // (input_text / input_image), so a tool that returns a screenshot
+        // can hand the pixels back to the model instead of only a path.
         final callId = m['tool_call_id'] as String?;
         final output = m['content'];
         if (callId != null && callId.isNotEmpty) {
+          final Object wireOutput;
+          if (output is List) {
+            final parts = _contentParts(output);
+            wireOutput = parts.isEmpty ? (output.isEmpty ? '' : jsonEncode(output)) : parts;
+          } else {
+            wireOutput = output is String ? output : jsonEncode(output);
+          }
           input.add({
             'type': 'function_call_output',
             'call_id': callId,
-            'output': output is String ? output : jsonEncode(output),
+            'output': wireOutput,
           });
         }
         continue;
