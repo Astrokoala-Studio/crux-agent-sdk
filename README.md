@@ -41,6 +41,6 @@ dart run example/chat.dart '你好'
 
 ## 来源与许可
 
-上游固定版本：`3028f1b0da01ad11207f13e70bae68360acdecce`。保留原始 [MIT LICENSE](LICENSE)，逐文件上游及本地摘要记录于 [UPSTREAM.json](UPSTREAM.json)。本地适配包括移除桌面依赖、引入宿主接口、流式取消/UTF-8 修正、通用提示词以及已有会话前缀注入。
+上游固定版本：`3028f1b0da01ad11207f13e70bae68360acdecce`。采用 [MITNC-1.0 LICENSE](LICENSE)，逐文件上游及本地摘要记录于 [UPSTREAM.json](UPSTREAM.json)。本地适配包括移除桌面依赖、引入宿主接口、流式取消/UTF-8 修正、通用提示词以及已有会话前缀注入。
 
 本仓库为独立提取版本，不是上游 Crux 的官方 SDK。
